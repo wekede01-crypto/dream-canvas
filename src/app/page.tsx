@@ -1,176 +1,296 @@
 'use client';
 
 import { useState, useEffect } from 'react';
+import Image from 'next/image';
 import { supabase } from '@/lib/supabase';
-import { Loader2, Send, Sparkles, Image as ImageIcon } from 'lucide-react';
+import { Loader2, Sparkles, User, LayoutGrid, FolderHeart, Trash2, Download } from 'lucide-react'; // 👈 新增 Trash2, Download
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 
-// 定义图片数据的类型
-type ImageRecord = {
+type GeneratedImage = {
   id: number;
-  prompt: string;
   image_url: string;
+  prompt: string;
   created_at: string;
+  user_id: string;
 };
 
 export default function Home() {
   const [prompt, setPrompt] = useState('');
   const [loading, setLoading] = useState(false);
-  const [images, setImages] = useState<ImageRecord[]>([]);
+  const [images, setImages] = useState<GeneratedImage[]>([]);
+  const [user, setUser] = useState<any>(null);
+  const [activeTab, setActiveTab] = useState<'all' | 'mine'>('all');
+  
+  // 新增：用于显示正在下载/删除的状态，防止重复点击
+  const [processingId, setProcessingId] = useState<number | null>(null);
 
-  // 1. 页面加载时，去 Supabase 拉取所有图片
+  const router = useRouter();
+
   useEffect(() => {
-    fetchImages();
+    checkUser();
   }, []);
 
+  useEffect(() => {
+    if (user || activeTab === 'all') {
+      fetchImages();
+    }
+  }, [user, activeTab]);
+
+  const checkUser = async () => {
+    const { data: { user } } = await supabase.auth.getUser();
+    setUser(user);
+  };
+
   const fetchImages = async () => {
-    const { data, error } = await supabase
+    let query = supabase
       .from('generated_images')
       .select('*')
-      .order('created_at', { ascending: false }); // 最新生成的排前面
+      .order('created_at', { ascending: false });
 
-    if (error) {
-      console.error('获取图片失败:', error);
-    } else if (data) {
-      setImages(data);
+    if (activeTab === 'mine' && user) {
+      query = query.eq('user_id', user.id);
     }
+
+    const { data } = await query;
+    if (data) setImages(data);
   };
 
   const handleGenerate = async () => {
-    if (!prompt.trim()) return;
+    if (!prompt) return;
     setLoading(true);
-
     try {
       const res = await fetch('/api/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt }),
+        body: JSON.stringify({ prompt, userId: user?.id }),
       });
-
-      const data = await res.json();
       
-      if (data.url) {
-        setPrompt(''); // 清空输入框
-        await fetchImages(); // 重新拉取列表，把新图显示出来
-      } else {
-        alert('生成失败: ' + (data.error || '未知错误'));
-      }
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || '生成失败');
+      
+      fetchImages();
+      setPrompt('');
+      if (activeTab === 'all') setActiveTab('mine'); 
     } catch (error) {
       console.error(error);
-      alert('请求出错，请检查网络');
+      alert('生成失败，请重试');
     } finally {
       setLoading(false);
     }
   };
 
-  return (
-    <div className="min-h-screen bg-gray-50 text-gray-900 font-sans selection:bg-black selection:text-white">
-      
-      {/* 顶部 Hero 区域 */}
-      <header className="pt-20 pb-12 px-6 text-center max-w-4xl mx-auto">
-        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-50 text-blue-600 text-sm font-medium mb-6 animate-fade-in">
-          <Sparkles size={16} />
-          <span>由 SiliconFlow & Supabase 驱动</span>
-        </div>
-        
-        <h1 className="text-4xl md:text-6xl font-extrabold tracking-tight mb-6 bg-clip-text text-transparent bg-gradient-to-r from-gray-900 to-gray-600">
-          AI 灵感画廊
-        </h1>
-        <p className="text-lg text-gray-500 mb-10 max-w-2xl mx-auto leading-relaxed">
-          输入你的奇思妙想，让 AI 将其转化为视觉艺术，并永久收藏在公共画廊中。
-        </p>
+  const handleLogout = async () => {
+    await supabase.auth.signOut();
+    setUser(null);
+    setActiveTab('all');
+    router.refresh();
+  };
 
-        {/* 输入框区域 */}
-        <div className="relative max-w-2xl mx-auto group">
-          <div className="absolute -inset-1 bg-gradient-to-r from-blue-600 to-purple-600 rounded-2xl blur opacity-20 group-hover:opacity-40 transition duration-1000"></div>
-          <div className="relative flex gap-2 bg-white p-2 rounded-2xl shadow-xl border border-gray-100">
-            <input
-              type="text"
-              value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && !loading && handleGenerate()}
-              placeholder="描述你想画的画面... (支持中文)"
-              className="flex-1 px-4 py-3 bg-transparent text-gray-800 placeholder-gray-400 focus:outline-none text-lg"
-              disabled={loading}
-            />
-            <button
-              onClick={handleGenerate}
-              disabled={loading || !prompt.trim()}
-              className="bg-black text-white px-6 py-3 rounded-xl font-medium hover:bg-gray-800 disabled:opacity-50 disabled:cursor-not-allowed transition-all flex items-center gap-2 min-w-[120px] justify-center"
-            >
-              {loading ? (
-                <>
-                  <Loader2 className="animate-spin" size={20} />
-                  <span>绘制中</span>
-                </>
-              ) : (
-                <>
-                  <Send size={18} />
+  // === 新功能 1: 删除图片 ===
+  const handleDelete = async (id: number, e: React.MouseEvent) => {
+    e.stopPropagation(); // 防止触发卡片点击
+    if (!confirm('确定要永久删除这张图片吗？')) return;
+
+    setProcessingId(id);
+    try {
+      const { error } = await supabase.from('generated_images').delete().eq('id', id);
+      if (error) throw error;
+
+      // 成功后，直接在前端过滤掉这张图，不用重新请求 API，速度更快
+      setImages((prev) => prev.filter((img) => img.id !== id));
+    } catch (error: any) {
+      alert('删除失败: ' + error.message);
+    } finally {
+      setProcessingId(null);
+    }
+  };
+
+  // === 新功能 2: 下载原图 ===
+  const handleDownload = async (url: string, prompt: string, id: number, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setProcessingId(id);
+    try {
+      // 1. Fetch 图片数据
+      const response = await fetch(url);
+      const blob = await response.blob();
+      
+      // 2. 创建临时下载链接
+      const blobUrl = window.URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = blobUrl;
+      // 用提示词作为文件名，并加上时间戳防止重名
+      link.download = `${prompt.slice(0, 20).trim()}_${Date.now()}.png`;
+      
+      // 3. 触发点击并清理
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      window.URL.revokeObjectURL(blobUrl);
+    } catch (error) {
+      console.error('下载失败，尝试直接打开:', error);
+      // 如果 Fetch 失败（比如跨域问题），则退化为在新窗口打开
+      window.open(url, '_blank');
+    } finally {
+      setProcessingId(null);
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-gray-50 text-gray-900 font-sans">
+      <nav className="sticky top-0 z-50 bg-white/80 backdrop-blur-md border-b border-gray-100">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
+          <div className="flex items-center gap-2 font-bold text-xl tracking-tight cursor-pointer" onClick={() => setActiveTab('all')}>
+            <div className="w-8 h-8 bg-black rounded-lg flex items-center justify-center text-white">
+              <Sparkles size={16} />
+            </div>
+            <span>Dream Canvas</span>
+          </div>
+
+          <div className="flex items-center gap-4">
+            {user ? (
+              <>
+                <div className="hidden md:flex items-center gap-2 text-sm text-gray-600 bg-gray-100 px-3 py-1.5 rounded-full">
+                  <User size={14} />
+                  <span>{user.email}</span>
+                </div>
+                <button 
+                  onClick={handleLogout}
+                  className="text-sm font-medium text-gray-500 hover:text-black transition-colors"
+                >
+                  退出
+                </button>
+              </>
+            ) : (
+              <Link href="/login" className="bg-black text-white px-5 py-2 rounded-full text-sm font-bold hover:bg-gray-800 transition-all">
+                登录 / 注册
+              </Link>
+            )}
+          </div>
+        </div>
+      </nav>
+
+      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+        
+        {user && (
+          <div className="max-w-2xl mx-auto mb-12">
+            <div className="relative group">
+              <div className="absolute -inset-1 bg-gradient-to-r from-blue-600 to-violet-600 rounded-2xl blur opacity-20 group-hover:opacity-40 transition duration-1000"></div>
+              <div className="relative flex gap-2 bg-white p-2 rounded-2xl shadow-xl border border-gray-100">
+                <input
+                  type="text"
+                  value={prompt}
+                  onChange={(e) => setPrompt(e.target.value)}
+                  placeholder="描述你想画的画面..."
+                  className="flex-1 px-4 py-3 bg-transparent border-none outline-none text-lg placeholder-gray-400"
+                  onKeyDown={(e) => e.key === 'Enter' && handleGenerate()}
+                />
+                <button
+                  onClick={handleGenerate}
+                  disabled={loading || !prompt}
+                  className="bg-black text-white px-6 py-3 rounded-xl font-bold hover:bg-gray-800 disabled:opacity-50 transition-all flex items-center gap-2"
+                >
+                  {loading ? <Loader2 className="animate-spin" /> : <Sparkles size={18} />}
                   <span>生成</span>
-                </>
-              )}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {!user && (
+           <div className="text-center mb-12">
+             <h1 className="text-4xl font-black mb-4">AI 灵感画廊</h1>
+             <p className="text-gray-500">登录后即可开始创作属于你的艺术作品</p>
+           </div>
+        )}
+
+        <div className="flex items-center justify-center mb-8">
+          <div className="bg-white p-1 rounded-xl shadow-sm border border-gray-200 inline-flex">
+            <button
+              onClick={() => setActiveTab('all')}
+              className={`flex items-center gap-2 px-6 py-2.5 rounded-lg text-sm font-bold transition-all ${
+                activeTab === 'all' 
+                  ? 'bg-black text-white shadow-md' 
+                  : 'text-gray-500 hover:bg-gray-50 hover:text-gray-900'
+              }`}
+            >
+              <LayoutGrid size={16} />
+              社区广场
+            </button>
+            <button
+              onClick={() => user ? setActiveTab('mine') : alert('请先登录')}
+              className={`flex items-center gap-2 px-6 py-2.5 rounded-lg text-sm font-bold transition-all ${
+                activeTab === 'mine' 
+                  ? 'bg-black text-white shadow-md' 
+                  : 'text-gray-500 hover:bg-gray-50 hover:text-gray-900'
+              }`}
+            >
+              <FolderHeart size={16} />
+              我的作品
             </button>
           </div>
         </div>
-      </header>
 
-      {/* 画廊展示区域 */}
-      <main className="max-w-7xl mx-auto px-6 pb-20">
-        <div className="flex items-center gap-2 mb-8 border-b border-gray-200 pb-4">
-          <ImageIcon size={20} className="text-gray-500" />
-          <h2 className="text-xl font-bold text-gray-800">最新作品 ({images.length})</h2>
-        </div>
-
-        {images.length === 0 ? (
-          // 空状态
-          <div className="text-center py-20 bg-white rounded-3xl border border-dashed border-gray-200">
-            <div className="text-gray-300 mb-4">
-              <ImageIcon size={48} className="mx-auto" />
-            </div>
-            <p className="text-gray-500 text-lg">画廊还没作品，快来抢占第一张沙发！🛋️</p>
-          </div>
-        ) : (
-          // 图片网格 (响应式布局)
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
+        {images.length > 0 ? (
+          <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-4 gap-6">
             {images.map((img) => (
-              <div 
-                key={img.id} 
-                className="group relative bg-white rounded-2xl overflow-hidden shadow-sm hover:shadow-2xl hover:-translate-y-1 transition-all duration-300 border border-gray-100"
-              >
-                {/* 图片容器 */}
-                <div className="aspect-square bg-gray-100 relative overflow-hidden">
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img 
-                    src={img.image_url} 
-                    alt={img.prompt}
-                    className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-110"
-                    loading="lazy"
-                  />
-                  {/* 遮罩层 */}
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-300" />
-                </div>
+              <div key={img.id} className="group relative aspect-square bg-gray-100 rounded-2xl overflow-hidden shadow-sm hover:shadow-xl transition-all duration-300">
+                <Image
+                  src={img.image_url}
+                  alt={img.prompt}
+                  fill
+                  className="object-cover group-hover:scale-105 transition-transform duration-500"
+                />
+                
+                {/* 悬浮遮罩层 */}
+                <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/20 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-300 flex flex-col justify-end p-4">
+                  
+                  {/* === 功能按钮区 (右上角) === */}
+                  <div className="absolute top-4 right-4 flex gap-2">
+                    {/* 下载按钮 (所有人可见) */}
+                    <button 
+                      onClick={(e) => handleDownload(img.image_url, img.prompt, img.id, e)}
+                      className="p-2 bg-white/20 backdrop-blur-md rounded-full text-white hover:bg-white hover:text-black transition-all"
+                      title="下载原图"
+                    >
+                      {processingId === img.id ? <Loader2 size={16} className="animate-spin"/> : <Download size={16} />}
+                    </button>
 
-                {/* 底部信息 */}
-                <div className="absolute bottom-0 left-0 right-0 p-4 transform translate-y-4 group-hover:translate-y-0 opacity-0 group-hover:opacity-100 transition-all duration-300">
-                  <p className="text-white text-sm font-medium leading-relaxed line-clamp-3 drop-shadow-md">
+                    {/* 删除按钮 (只有自己的图才显示) */}
+                    {user && img.user_id === user.id && (
+                      <button 
+                        onClick={(e) => handleDelete(img.id, e)}
+                        className="p-2 bg-white/20 backdrop-blur-md rounded-full text-white hover:bg-red-500 hover:text-white transition-all"
+                        title="删除图片"
+                      >
+                         {processingId === img.id ? <Loader2 size={16} className="animate-spin"/> : <Trash2 size={16} />}
+                      </button>
+                    )}
+                  </div>
+
+                  <p className="text-white text-sm font-medium line-clamp-2 mb-2">
                     {img.prompt}
                   </p>
-                  <div className="mt-3 flex items-center justify-between text-xs text-white/80">
-                    <span>{new Date(img.created_at).toLocaleDateString()}</span>
-                    <a 
-                      href={img.image_url} 
-                      target="_blank" 
-                      rel="noopener noreferrer"
-                      className="bg-white/20 hover:bg-white/40 backdrop-blur-md px-3 py-1 rounded-full text-white transition-colors"
-                    >
-                      下载原图
-                    </a>
-                  </div>
+                  
+                  {user && img.user_id === user.id && (
+                    <span className="inline-block self-start text-[10px] bg-blue-600 text-white px-2 py-0.5 rounded-full">
+                      MY
+                    </span>
+                  )}
                 </div>
               </div>
             ))}
+          </div>
+        ) : (
+          <div className="text-center py-20 text-gray-400">
+            <div className="w-16 h-16 bg-gray-100 rounded-full flex items-center justify-center mx-auto mb-4">
+              {activeTab === 'mine' ? <FolderHeart size={32} /> : <LayoutGrid size={32} />}
+            </div>
+            <p>{activeTab === 'mine' ? '你还没有生成过图片，快去试试吧！' : '暂时没有图片'}</p>
           </div>
         )}
       </main>
     </div>
   );
-} 
+}
